@@ -105,7 +105,7 @@ The image's default command is `stub`. Override it to run `ses` in production:
 
 ```yaml
 mailgun-proxy:
-  image: ghcr.io/fisayoafolayan/ghost-mailgun-proxy:0.1.0
+  image: ghcr.io/fisayoafolayan/ghost-mailgun-proxy:latest
   command: ["ses"]
   environment:
     API_KEY: ${MAIL_PROXY_API_KEY}
@@ -119,8 +119,8 @@ If the relay restarts repeatedly, read its logs. A configuration error stops it 
 Build and run the image locally:
 
 ```bash
-docker build -t ghost-mailgun-proxy:0.1.0 .
-docker run --rm -p 3000:3000 -e API_KEY=local-only ghost-mailgun-proxy:0.1.0
+docker build -t ghost-mailgun-proxy:latest .
+docker run --rm -p 3000:3000 -e API_KEY=local-only ghost-mailgun-proxy:latest
 ```
 
 Build the binaries without Docker (Go 1.26.12 or newer):
@@ -129,8 +129,6 @@ Build the binaries without Docker (Go 1.26.12 or newer):
 go build -o bin/ses ./cmd/ses
 go build -o bin/stub ./cmd/stub
 ```
-
-Pin the image by tag or digest in each Ghost project's compose file.
 
 ## How it behaves
 

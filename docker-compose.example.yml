@@ -19,7 +19,7 @@ services:
         condition: service_healthy
 
   mailgun-proxy:
-    image: ghcr.io/fisayoafolayan/ghost-mailgun-proxy:0.1.0
+    image: ghcr.io/fisayoafolayan/ghost-mailgun-proxy:latest
     command: ["ses"]
     restart: unless-stopped
     environment:
@@ -33,7 +33,5 @@ services:
       SEND_RATE: "0"
     volumes:
       - mailgun-queue:/var/lib/ghost-mailgun-proxy/queue
-    # No published port: Ghost reaches it over the compose network only.
-
 volumes:
   mailgun-queue:
