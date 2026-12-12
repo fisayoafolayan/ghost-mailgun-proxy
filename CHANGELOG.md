@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## 0.1.1
 
 - The `To` header is written as `user@example.com` instead of `<user@example.com>`, matching what Mailgun and the earlier Node version sent.
 
