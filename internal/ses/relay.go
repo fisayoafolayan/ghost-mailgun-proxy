@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	netmail "net/mail"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -322,9 +323,10 @@ func build(m payload.Message) ([]byte, error) {
 	if err := msg.From(m.From); err != nil {
 		return nil, fmt.Errorf("from: %w", err)
 	}
-	if err := msg.To(m.To); err != nil {
+	if _, err := netmail.ParseAddress(m.To); err != nil {
 		return nil, fmt.Errorf("to: %w", err)
 	}
+	msg.SetGenHeader(mail.Header(mail.HeaderTo), m.To)
 	msg.Subject(m.Subject)
 
 	switch {

@@ -181,7 +181,7 @@ func TestBuildMessageIsMultipartWithHeaders(t *testing.T) {
 	}
 	mime := string(raw)
 	for _, want := range []string{
-		"To: <reader@example.com>",
+		"To: reader@example.com",
 		"Subject: Lost in Translation",
 		"multipart/alternative",
 		"List-Unsubscribe: <https://example.com/u?x=1>",
@@ -193,6 +193,9 @@ func TestBuildMessageIsMultipartWithHeaders(t *testing.T) {
 	}
 	if strings.Contains(strings.ReplaceAll(mime, "\r\n", ""), "\n") {
 		t.Error("message has bare LF line endings")
+	}
+	if n := strings.Count(mime, "\r\nTo:"); n != 1 {
+		t.Errorf("To header appears %d times, want 1", n)
 	}
 }
 

@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.1 (unreleased)
+
+- The `To` header is written as `user@example.com` instead of `<user@example.com>`, matching what Mailgun and the earlier Node version sent.
+
+## 0.1.0
 
 First release. A Mailgun-compatible endpoint for Ghost that sends newsletters through Amazon SES.
 
