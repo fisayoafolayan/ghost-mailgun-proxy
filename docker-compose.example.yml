@@ -1,0 +1,39 @@
+# Example wiring for a Ghost project. Copy the relevant service into your
+# project's compose file; keep both services on the same network (the default).
+#
+# Production: Ghost posts newsletters to the SES relay.
+#
+# Local development instead runs the default command (`stub`) with a
+# Mailpit service, and sets Ghost's bulkEmail apiKey to any local value.
+
+services:
+  ghost:
+    image: ghost:6-alpine
+    environment:
+      url: https://example.com
+      bulkEmail__mailgun__baseUrl: http://mailgun-proxy:3000
+      bulkEmail__mailgun__apiKey: ${MAIL_PROXY_API_KEY:?set MAIL_PROXY_API_KEY}
+      bulkEmail__mailgun__domain: ${SITE_DOMAIN:-example.com}
+    depends_on:
+      mailgun-proxy:
+        condition: service_healthy
+
+  mailgun-proxy:
+    image: ghcr.io/fisayoafolayan/ghost-mailgun-proxy:0.1.0
+    command: ["ses"]
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+      API_KEY: ${MAIL_PROXY_API_KEY:?set MAIL_PROXY_API_KEY}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      SES_CONFIGURATION_SET: ${SES_CONFIGURATION_SET:-}
+      CONCURRENCY: "8"
+      SEND_RATE: "0"
+    volumes:
+      - mailgun-queue:/var/lib/ghost-mailgun-proxy/queue
+    # No published port: Ghost reaches it over the compose network only.
+
+volumes:
+  mailgun-queue:

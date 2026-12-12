@@ -1,0 +1,233 @@
+# Ghost Mailgun Proxy
+
+Ghost sends newsletters only through Mailgun. This service accepts Ghost's Mailgun requests and delivers the mail through another provider. It ships as two binaries:
+
+- **`stub`** forwards messages to [Mailpit](https://github.com/axllent/mailpit) for local previews. Nothing leaves your machine.
+- **`ses`** sends messages through Amazon SES.
+
+It implements only the part of Mailgun's API that Ghost's bulk email uses. Transactional mail still goes through Ghost's SMTP settings.
+
+```mermaid
+flowchart LR
+  Ghost["Ghost<br/>bulk email"] -->|"Mailgun v3 POST"| Proxy["ghost-mailgun-proxy"]
+  Proxy -->|"stub · local"| Mailpit["Mailpit<br/>web UI :8025"]
+  Proxy -->|"ses · production"| SES["Amazon SES<br/>SendEmail v2"]
+```
+
+## Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/v3/{domain}/messages` | Ghost's newsletter request: multipart form data, basic auth with `api:<key>`. The domain appears only in logs and message IDs. |
+| `GET` | `/v3/{domain}/events` | Returns an empty page so Ghost's polling stops. The relay reports no delivery, open, or bounce events. |
+| `GET` | `/health` | Returns `200` and basic status. Needs no credentials, so Docker health checks work with `API_KEY` set. |
+
+## Configuration
+
+The relay checks numeric settings at startup. An invalid value stops it with an error that names the variable. Empty values count as unset.
+
+### Common
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `3000` | HTTP port. |
+| `API_KEY` | _(empty)_ | Password Ghost must send. Empty accepts any key. Set it to Ghost's `bulkEmail__mailgun__apiKey`. |
+
+### Local stub (`stub`)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `MAILPIT_URL` | `http://mailpit:8025` | Mailpit's base URL. |
+
+### SES relay (`ses`)
+
+The relay needs at least `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `MAIL_FROM`. `.env.example` lists every variable with a placeholder value.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `AWS_ACCESS_KEY_ID` | _(required)_ | SES credentials. |
+| `AWS_SECRET_ACCESS_KEY` | _(required)_ | SES credentials. |
+| `AWS_SESSION_TOKEN` | _(empty)_ | For temporary credentials. |
+| `AWS_DEFAULT_REGION` | `us-east-1` | Region of the SES endpoint. Falls back to `AWS_REGION`. |
+| `SES_ENDPOINT` | `https://email.{region}.amazonaws.com` | Override for tests or VPC endpoints. |
+| `SES_CONFIGURATION_SET` | _(empty)_ | Attached to each send so SES metrics carry the tag. The relay doesn't read SES events. |
+| `MAIL_FROM` | _(empty)_ | `From` address used when the request has none. |
+| `CONCURRENCY` | `8` | Sends in flight per batch. Must be at least 1. |
+| `SEND_RATE` | `0` | Maximum sends per second: a finite number, 0 or more. `0` disables pacing. The SES sandbox allows 1 per second; production accounts are typically around 14. |
+| `BATCH_WORKERS` | `2` | Batches sent at the same time. Must be at least 1. |
+| `QUEUE_DIR` | `queue` | Directory for the queue database. Mount a volume here. |
+| `SHUTDOWN_GRACE_MS` | `8000` | Must not be negative. Time to wait for batches to finish after `SIGTERM` or `SIGINT`. HTTP shutdown gets up to 5 more seconds first. Set the container's stop timeout above the total. |
+
+## Preparing Amazon SES
+
+1. **Verify the sender.** Verify the domain (with DKIM) or the `MAIL_FROM` address in the SES console.
+2. **Leave the sandbox.** Until SES production access is granted, sends go only to verified addresses, at one per second.
+3. **Grant permissions.** The relay's credentials need `ses:SendEmail`. Nothing else is required for sending.
+4. **Enable the account-level suppression list.** SES then stops sending to addresses that hard-bounced or complained. Run this once in each region:
+
+   ```bash
+   aws sesv2 put-account-suppression-attributes \
+     --suppressed-reasons BOUNCE COMPLAINT \
+     --region us-east-1
+   ```
+
+SES suspends accounts whose bounce or complaint rates are too high. The relay doesn't read SES notifications, so check those rates in the SES console.
+
+Accepted batches wait in `QUEUE_DIR/queue.db` (SQLite) until they're sent. Each batch stores the full message and attachments, so size the volume for the largest batches you expect to queue. To back up the database while the relay runs, use `sqlite3 queue.db ".backup backup.db"`.
+
+## Setup with Ghost
+
+Point Ghost at the proxy with its Mailgun options. With environment variables:
+
+```yaml
+bulkEmail__mailgun__baseUrl: http://mailgun-proxy:3000
+bulkEmail__mailgun__apiKey: ${MAIL_PROXY_API_KEY}
+bulkEmail__mailgun__domain: ${SITE_DOMAIN}
+```
+
+Or in `config.production.json`:
+
+```json
+"bulkEmail": {
+  "mailgun": {
+    "baseUrl": "http://mailgun-proxy:3000",
+    "apiKey": "your-shared-secret",
+    "domain": "example.com"
+  }
+}
+```
+
+Ghost and the proxy must share a Docker network. `docker-compose.example.yml` shows a complete setup.
+
+## Running it
+
+The image's default command is `stub`. Override it to run `ses` in production:
+
+```yaml
+mailgun-proxy:
+  image: ghcr.io/fisayoafolayan/ghost-mailgun-proxy:0.1.0
+  command: ["ses"]
+  environment:
+    API_KEY: ${MAIL_PROXY_API_KEY}
+    AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+    AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+    MAIL_FROM: newsletter@example.com
+```
+
+If the relay restarts repeatedly, read its logs. A configuration error stops it at startup, and the error names the variable. With `restart: unless-stopped`, Docker retries until the value is fixed.
+
+Build and run the image locally:
+
+```bash
+docker build -t ghost-mailgun-proxy:0.1.0 .
+docker run --rm -p 3000:3000 -e API_KEY=local-only ghost-mailgun-proxy:0.1.0
+```
+
+Build the binaries without Docker (Go 1.26.12 or newer):
+
+```bash
+go build -o bin/ses ./cmd/ses
+go build -o bin/stub ./cmd/stub
+```
+
+Pin the image by tag or digest in each Ghost project's compose file.
+
+## How it behaves
+
+- **Batches.** Ghost sends up to 1,000 recipients per request. Each recipient gets one message, built once. Retries reuse the same bytes.
+- **Production responses.** The relay stores each batch in `QUEUE_DIR` and answers `200`, then sends in the background. It answers `503` only if the batch can't be stored. Recipients that fail after retries are logged; Ghost is not told.
+- **Restarts.** A stored batch is never dropped. After a restart, it resumes, and recipients already handled are skipped.
+- **Duplicates.** Each recipient's outcome is recorded before the next send starts. If the process dies after SES accepts a message but before the outcome is recorded, that recipient gets the message again. SES's `SendEmail` has no idempotency key, so this window can't be closed.
+- **Local responses.** The stub waits for Mailpit. If any recipient fails, it answers `502` and lists the failed addresses.
+- **Rejected requests.** The relay answers `400` when there are no recipients, when there is no sender and no `MAIL_FROM`, or when `recipient-variables` is invalid JSON. A body over 25 MiB gets `413`.
+- **Retries.** SES throttling (`429`), server errors (`5xx`), and dropped connections or timeouts are retried up to four times with exponential backoff. Other SES errors skip the recipient. A `200` whose body can't be parsed counts as sent.
+- **Shutdown.** On `SIGTERM` or `SIGINT` the server stops accepting requests, then the relay waits up to `SHUTDOWN_GRACE_MS`. Batches still running at the deadline stay in `QUEUE_DIR` and resume on the next start.
+- **Placeholders.** `%recipient.<key>%` tokens expand per address from Ghost's `recipient-variables`. Custom headers such as `List-Unsubscribe` arrive as `h:<Name>` fields and expand the same way.
+- **Limitations.** Ghost's delivery, open, and bounce statistics stay empty. Bounces and complaints are handled by SES's suppression list, not by Ghost.
+
+### Production request flow
+
+```mermaid
+sequenceDiagram
+  participant G as Ghost
+  participant P as ses
+  participant D as SQLite queue
+  participant S as Amazon SES
+
+  G->>P: POST /v3/{domain}/messages (up to 1,000 recipients)
+  P->>P: check sender and recipients
+  alt batch stored
+    P->>D: store batch
+    P-->>G: 200 Queued
+  else storage fails
+    P-->>G: 503 retry later
+  end
+  loop each recipient, paced by CONCURRENCY and SEND_RATE
+    P->>P: build MIME message
+    P->>S: SendEmail (SigV4 signed)
+    alt accepted
+      S-->>P: MessageId
+      P->>D: record outcome
+    else throttled, server error, or dropped connection
+      S-->>P: error
+      P->>P: retry with backoff (up to 4 attempts)
+    else other error, or retries exhausted
+      S-->>P: error
+      P->>D: record outcome as failed
+    end
+  end
+  P->>D: remove batch once every recipient is handled
+```
+
+### Local request flow
+
+```mermaid
+sequenceDiagram
+  participant G as Ghost
+  participant P as stub
+  participant M as Mailpit
+
+  G->>P: POST /v3/{domain}/messages
+  loop each recipient
+    P->>M: POST /api/v1/send
+    M-->>P: ID or error
+  end
+  alt every recipient delivered
+    P-->>G: 200 Queued
+  else any recipient failed
+    P-->>G: 502 with failed addresses
+  end
+```
+
+## Project layout
+
+- `cmd/ses` and `cmd/stub`: entrypoints.
+- `internal/httpapi`: routing, auth, body limit, health.
+- `internal/payload`: parses Ghost's multipart request and expands placeholders.
+- `internal/ses`: SES client, relay, and MIME building ([go-mail](https://github.com/wneessen/go-mail)).
+- `internal/spool`: the SQLite queue.
+- `internal/sigv4`: SigV4 signer, tested against AWS's published example.
+- `internal/stub` and `internal/mailpit`: local path.
+
+## Tests
+
+```bash
+go test ./...
+go test -race ./...
+```
+
+The tests run against a fake Mailpit and a fake SES endpoint, and include a SIGKILL crash test. They need no network access or AWS credentials. The race detector needs a C compiler.
+
+## Security
+
+- **Use TLS outside the Docker network.** Ghost sends the API key as HTTP basic auth.
+- **Don't publish the port.** The container listens on every interface on `PORT`. Keep it on the compose network.
+- **Logs don't identify recipients.** Logs never include addresses, subjects, or upstream response text. A failed send is identified by batch ID and recipient number, which map to the batch in `queue.db` while it's pending.
+- **Protect the queue.** `QUEUE_DIR` holds message bodies, attachments, and recipient addresses until they're sent. Batches are deleted once every recipient is handled.
+- **Enable the SES suppression list.** See [Preparing Amazon SES](#preparing-amazon-ses).
+
+To report a vulnerability, follow [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
