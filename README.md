@@ -63,8 +63,8 @@ The relay needs at least `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `MAIL
 
 1. **Verify the sender.** Verify the domain (with DKIM) or the `MAIL_FROM` address in the SES console.
 2. **Leave the sandbox.** Until SES production access is granted, sends go only to verified addresses, at one per second.
-3. **Grant permissions.** The relay's credentials need `ses:SendEmail`. Nothing else is required for sending.
-4. **Enable the account-level suppression list.** SES then stops sending to addresses that hard-bounced or complained. Run this once in each region:
+3. **Grant permissions.** The relay's credentials need `ses:SendEmail`. Add the SQS permissions in [Bounce and complaint events](#bounce-and-complaint-events) if you enable event ingestion.
+4. **Enable the account-level suppression list.** SES then stops sending to addresses that hard-bounced or complained. This is a second line of defence: the relay keeps its own suppression list when events are enabled. Run this once in each region:
 
    ```bash
    aws sesv2 put-account-suppression-attributes \
@@ -72,7 +72,7 @@ The relay needs at least `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `MAIL
      --region us-east-1
    ```
 
-SES suspends accounts whose bounce or complaint rates are too high. The relay doesn't read SES notifications, so check those rates in the SES console.
+SES suspends accounts whose bounce or complaint rates are too high. With `SES_EVENTS_QUEUE_URL` set, the relay suppresses bad addresses itself; either way, watch the rates in the SES console.
 
 Accepted batches wait in `QUEUE_DIR/queue.db` (SQLite) until they're sent. Each batch stores the full message and attachments, so size the volume for the largest batches you expect to queue. To back up the database while the relay runs, use `sqlite3 queue.db ".backup backup.db"`.
 
@@ -142,7 +142,7 @@ go build -o bin/stub ./cmd/stub
 - **Retries.** SES throttling (`429`), server errors (`5xx`), and dropped connections or timeouts are retried up to four times with exponential backoff. Other SES errors skip the recipient. A `200` whose body can't be parsed counts as sent.
 - **Shutdown.** On `SIGTERM` or `SIGINT` the server stops accepting requests, then the relay waits up to `SHUTDOWN_GRACE_MS`. Batches still running at the deadline stay in `QUEUE_DIR` and resume on the next start.
 - **Placeholders.** `%recipient.<key>%` tokens expand per address from Ghost's `recipient-variables`. Custom headers such as `List-Unsubscribe` arrive as `h:<Name>` fields and expand the same way.
-- **Limitations.** Ghost's delivery, open, and bounce statistics stay empty. Bounces and complaints are handled by SES's suppression list, not by Ghost.
+- **Limitations.** Opens and clicks are not tracked, so Ghost's open and click statistics stay at zero. Delivery and bounce statistics work once `SES_EVENTS_QUEUE_URL` is set; without it they stay empty, and suppression falls to SES's account-level list.
 
 ### Production request flow
 
@@ -259,7 +259,7 @@ The tests run against a fake Mailpit and a fake SES endpoint, and include a SIGK
 - **Don't publish the port.** The container listens on every interface on `PORT`. Keep it on the compose network.
 - **Event access is by IAM.** The relay needs only `sqs:ReceiveMessage` and `sqs:DeleteMessage` on the events queue, and exposes no inbound endpoint for events.
 - **Logs don't identify recipients.** Logs never include addresses, subjects, or upstream response text. A failed send is identified by batch ID and recipient number, which map to the batch in `queue.db` while it's pending.
-- **Protect the queue.** `QUEUE_DIR` holds message bodies, attachments, and recipient addresses until they're sent. Batches are deleted once every recipient is handled.
+- **Protect the queue.** `QUEUE_DIR` holds message bodies, attachments, and recipient addresses until they're sent. Batches are deleted once every recipient is handled. Recorded events and suppressions are kept after that, and the events include recipient addresses.
 - **Enable the SES suppression list.** See [Preparing Amazon SES](#preparing-amazon-ses).
 
 To report a vulnerability, follow [SECURITY.md](SECURITY.md).
