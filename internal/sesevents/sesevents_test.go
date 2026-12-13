@@ -67,6 +67,7 @@ const (
 	permanentBounce = `{"eventType":"Bounce","mail":{"messageId":"ses-1"},"bounce":{"bounceType":"Permanent","bouncedRecipients":[{"emailAddress":"gone@x.test"}]}}`
 	transientBounce = `{"eventType":"Bounce","mail":{"messageId":"ses-2"},"bounce":{"bounceType":"Transient","bouncedRecipients":[{"emailAddress":"slow@x.test"}]}}`
 	complaint       = `{"eventType":"Complaint","mail":{"messageId":"ses-3"},"complaint":{"complainedRecipients":[{"emailAddress":"c@x.test"}]}}`
+	open            = `{"eventType":"Open","mail":{"messageId":"ses-6","destination":["o@x.test"],"commonHeaders":{"messageId":"<email-1.abcdef@example.com>"}},"open":{"timestamp":"2026-12-13T10:00:00.000Z","ipAddress":"192.0.2.1","userAgent":"Mozilla/5.0"}}`
 )
 
 func TestPollerStoresSuppressesAndDeletes(t *testing.T) {
@@ -76,16 +77,17 @@ func TestPollerStoresSuppressesAndDeletes(t *testing.T) {
 		{ID: "b", ReceiptHandle: "r2", Body: "not json"},
 		{ID: "c", ReceiptHandle: "r3", Body: complaint},
 		{ID: "d", ReceiptHandle: "r4", Body: snsBody(t, transientBounce)},
+		{ID: "e", ReceiptHandle: "r5", Body: snsBody(t, open)},
 	}}}
 	store := &fakeStore{}
 	p := &Poller{Queue: q, Store: store}
 	if err := p.Step(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(q.deleted); got != 4 {
-		t.Errorf("deleted %d messages, want 4 (unreadable ones are discarded, not retried)", got)
+	if got := len(q.deleted); got != 5 {
+		t.Errorf("deleted %d messages, want 5 (unreadable ones are discarded, not retried)", got)
 	}
-	if len(store.events) != 3 {
+	if len(store.events) != 4 {
 		t.Errorf("events = %v", store.events)
 	}
 	if store.suppressed["gone@x.test"] != "bounce" || store.suppressed["c@x.test"] != "complaint" {
@@ -154,6 +156,7 @@ func TestParseEvents(t *testing.T) {
 		{"permanent bounce", permanentBounce, "Bounce", 1, true},
 		{"transient bounce", transientBounce, "Bounce", 1, false},
 		{"complaint", complaint, "Complaint", 1, true},
+		{"open", open, "Open", 1, false},
 		{"delivery", `{"eventType":"Delivery","mail":{"messageId":"ses-4"},"delivery":{"recipients":["d@x.test"]}}`, "Delivery", 1, false},
 		{"send is ignored", `{"eventType":"Send","mail":{"messageId":"ses-5"}}`, "", 0, false},
 	}

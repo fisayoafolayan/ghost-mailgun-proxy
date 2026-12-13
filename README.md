@@ -52,7 +52,7 @@ The relay needs at least `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `MAIL
 | `SES_ENDPOINT` | `https://email.{region}.amazonaws.com` | Override for tests or VPC endpoints. |
 | `SES_CONFIGURATION_SET` | _(empty)_ | Attached to each send. Its event destination feeds the queue below; see [Bounce and complaint events](#bounce-and-complaint-events). |
 | `MAIL_FROM` | _(empty)_ | `From` address used when the request has none. |
-| `SES_EVENTS_QUEUE_URL` | _(empty)_ | HTTPS URL of the SQS queue that carries SES bounce and complaint events. See [Bounce and complaint events](#bounce-and-complaint-events). |
+| `SES_EVENTS_QUEUE_URL` | _(empty)_ | HTTPS URL of the SQS queue that carries SES events. See [Bounce and complaint events](#bounce-and-complaint-events). |
 | `CONCURRENCY` | `8` | Sends in flight per batch. Must be at least 1. |
 | `SEND_RATE` | `0` | Maximum sends per second: a finite number, 0 or more. `0` disables pacing. The SES sandbox allows 1 per second; production accounts are typically around 14. |
 | `BATCH_WORKERS` | `2` | Batches sent at the same time. Must be at least 1. |
@@ -142,7 +142,7 @@ go build -o bin/stub ./cmd/stub
 - **Retries.** SES throttling (`429`), server errors (`5xx`), and dropped connections or timeouts are retried up to four times with exponential backoff. Other SES errors skip the recipient. A `200` whose body can't be parsed counts as sent.
 - **Shutdown.** On `SIGTERM` or `SIGINT` the server stops accepting requests, then the relay waits up to `SHUTDOWN_GRACE_MS`. Batches still running at the deadline stay in `QUEUE_DIR` and resume on the next start.
 - **Placeholders.** `%recipient.<key>%` tokens expand per address from Ghost's `recipient-variables`. Custom headers such as `List-Unsubscribe` arrive as `h:<Name>` fields and expand the same way.
-- **Limitations.** Opens and clicks are not tracked, so Ghost's open and click statistics stay at zero. Delivery and bounce statistics work once `SES_EVENTS_QUEUE_URL` is set; without it they stay empty, and suppression falls to SES's account-level list.
+- **Statistics.** Ghost tracks clicks itself. Delivery, open and bounce statistics come from the events endpoint and need `SES_EVENTS_QUEUE_URL` and the matching event types enabled on the configuration set; without them those stats stay empty, and suppression falls to SES's account-level list.
 
 ### Production request flow
 
@@ -200,15 +200,15 @@ sequenceDiagram
 
 ## Bounce and complaint events
 
-With `SES_EVENTS_QUEUE_URL` set, the relay reads SES bounce and complaint events
-from an SQS queue. Permanent bounces and complaints suppress the address, so later
-sends skip it. Transient bounces and deliveries are recorded only.
+With `SES_EVENTS_QUEUE_URL` set, the relay reads SES delivery, open, bounce and
+complaint events from an SQS queue. Permanent bounces and complaints suppress the
+address, so later sends skip it. Everything else is recorded only.
 
 The relay only makes outbound calls to AWS, so nothing needs to be reachable from
 the internet.
 
-1. Point `SES_CONFIGURATION_SET` at a configuration set whose bounce and complaint
-   events publish to an SNS topic.
+1. Point `SES_CONFIGURATION_SET` at a configuration set whose events publish to an
+   SNS topic.
 2. Create an SQS queue, with a dead-letter queue attached so messages that keep
    failing are kept for inspection.
 3. Allow the topic to send to the queue, and subscribe the queue to the topic.
@@ -224,12 +224,15 @@ Recorded events live in the queue database: `events` keeps the kind, SES message
 ID and recipient address, and `suppressions` keeps the blocked addresses. Both hold
 personal data, so the same rules as the queue apply.
 
-The events endpoint serves these rows to Ghost as `delivered`, `failed` (with a
-`permanent` or `temporary` severity) and `complained` events, so Ghost's email
-statistics show deliveries and bounces. Opens are not tracked because SES does not
-track them. Enable **Deliveries** on the configuration set's event destination, or
-delivery rows never arrive. Only events whose message ID matches a newsletter the
-relay sent are served; transactional and other mail stay out of Ghost's stats.
+The events endpoint serves these rows to Ghost as `delivered`, `opened`, `failed`
+(with a `permanent` or `temporary` severity) and `complained` events, so Ghost's
+email statistics show deliveries, opens and bounces. Enable **Deliveries** on the
+configuration set's event destination, or delivery rows never arrive. Opens need
+**Opens** enabled under the configuration set's open and click tracking; leave
+Clicks off, because Ghost tracks clicks itself. Open tracking covers every message
+through the configuration set, including newsletters where Ghost's tracking switch
+is off. Only events whose message ID matches a newsletter the relay sent are
+served; transactional and other mail stay out of Ghost's stats.
 
 ## Project layout
 

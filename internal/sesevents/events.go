@@ -19,7 +19,8 @@ type sesEvent struct {
 	EventType        string `json:"eventType"`
 	NotificationType string `json:"notificationType"`
 	Mail             struct {
-		MessageID     string `json:"messageId"`
+		MessageID     string   `json:"messageId"`
+		Destination   []string `json:"destination"`
 		CommonHeaders struct {
 			MessageID string `json:"messageId"`
 		} `json:"commonHeaders"`
@@ -38,6 +39,7 @@ type sesEvent struct {
 	Delivery *struct {
 		Recipients []string `json:"recipients"`
 	} `json:"delivery"`
+	Open *struct{} `json:"open"`
 }
 
 func Parse(message string) ([]Event, error) {
@@ -82,6 +84,13 @@ func Parse(message string) ([]Event, error) {
 			return nil, errors.New("delivery event without delivery")
 		}
 		for _, addr := range e.Delivery.Recipients {
+			out = append(out, Event{Kind: kind, MessageID: id, ProviderID: provider, Recipient: addr})
+		}
+	case "Open":
+		if e.Open == nil {
+			return nil, errors.New("open event without open")
+		}
+		for _, addr := range e.Mail.Destination {
 			out = append(out, Event{Kind: kind, MessageID: id, ProviderID: provider, Recipient: addr})
 		}
 	}

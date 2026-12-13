@@ -19,6 +19,7 @@ var mailgunName = map[string]string{
 	"Delivery":  "delivered",
 	"Bounce":    "failed",
 	"Complaint": "complained",
+	"Open":      "opened",
 }
 
 func Handler(s *spool.Spool) http.HandlerFunc {
@@ -134,6 +135,8 @@ func kindsFor(filter string) []string {
 			kind = "Bounce"
 		case "complained":
 			kind = "Complaint"
+		case "opened":
+			kind = "Open"
 		default:
 			continue
 		}

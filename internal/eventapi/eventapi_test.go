@@ -43,6 +43,7 @@ func seeded(t *testing.T) *spool.Spool {
 		{"Delivery", ""},
 		{"Bounce", "permanent"},
 		{"Complaint", ""},
+		{"Open", ""},
 	}
 	for i, e := range seed {
 		if err := s.RecordEvent(e.kind, "ses-"+e.kind, "provider-1", e.severity, "reader@example.com",
@@ -76,11 +77,13 @@ func TestServesStoredEventsInMailgunShape(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
-	if len(p.Items) != 3 {
+	if len(p.Items) != 4 {
 		t.Fatalf("items = %+v", p.Items)
 	}
-	if p.Items[0].Event != "delivered" || p.Items[1].Event != "failed" || p.Items[2].Event != "complained" {
-		t.Errorf("event names = %q, %q, %q", p.Items[0].Event, p.Items[1].Event, p.Items[2].Event)
+	if p.Items[0].Event != "delivered" || p.Items[1].Event != "failed" ||
+		p.Items[2].Event != "complained" || p.Items[3].Event != "opened" {
+		t.Errorf("event names = %q, %q, %q, %q",
+			p.Items[0].Event, p.Items[1].Event, p.Items[2].Event, p.Items[3].Event)
 	}
 	if p.Items[1].Severity != "permanent" {
 		t.Errorf("severity = %q", p.Items[1].Severity)
@@ -107,7 +110,12 @@ func TestFiltersByEventName(t *testing.T) {
 		t.Errorf("status = %d, items = %+v", rec.Code, p.Items)
 	}
 
-	_, none := get(t, h, "/v3/example.com/events?event=opened", "")
+	_, opened := get(t, h, "/v3/example.com/events?event=opened", "")
+	if len(opened.Items) != 1 || opened.Items[0].Event != "opened" {
+		t.Errorf("opened filter = %+v", opened.Items)
+	}
+
+	_, none := get(t, h, "/v3/example.com/events?event=unsubscribed", "")
 	if len(none.Items) != 0 || len(none.Paging) != 0 {
 		t.Errorf("unmatched filter returned %+v", none)
 	}
@@ -125,7 +133,7 @@ func TestPagingServesTheRemainder(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, second := get(t, h, u.Path+"?limit=2&ascending=yes", lastSegment(u.Path))
-	if len(second.Items) != 1 || second.Items[0].Event != "complained" {
+	if len(second.Items) != 2 || second.Items[0].Event != "complained" || second.Items[1].Event != "opened" {
 		t.Errorf("second page = %+v", second.Items)
 	}
 }

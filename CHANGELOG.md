@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- The relay ingests SES `Open` events and serves them as `opened`, so Ghost's open statistics work when open tracking is enabled on the configuration set.
+
 ## 0.1.2
 
 - Optional SES bounce and complaint ingestion from an SQS queue (`SES_EVENTS_QUEUE_URL`). The relay polls the queue, stores events, and permanent bounces and complaints suppress later sends to that address.
