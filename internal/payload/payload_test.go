@@ -40,6 +40,7 @@ func TestParseCollectsRecipientsAndFields(t *testing.T) {
 		{"subject", "Hi %recipient.first_name%"},
 		{"html", "<p>x</p>"},
 		{"h:List-Unsubscribe", "<%recipient.unsub%>"},
+		{"v:email-id", "email-1"},
 		{"recipient-variables", `{"a@example.com":{"first_name":"Alice","unsub":"u1"}}`},
 	}, nil)
 
@@ -49,6 +50,9 @@ func TestParseCollectsRecipientsAndFields(t *testing.T) {
 	}
 	if got := strings.Join(b.Recipients, ","); got != "a@example.com,b@example.com" {
 		t.Errorf("recipients = %q", got)
+	}
+	if b.EmailID != "email-1" {
+		t.Errorf("email id = %q", b.EmailID)
 	}
 	if b.From != "Digest <hello@example.com>" || b.Subject != "Hi %recipient.first_name%" {
 		t.Errorf("fields = %+v", b)

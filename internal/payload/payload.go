@@ -36,6 +36,7 @@ type Batch struct {
 	Headers     map[string]string
 	Vars        map[string]map[string]string
 	Attachments []Attachment
+	EmailID     string
 }
 
 type Message struct {
@@ -117,6 +118,8 @@ func Parse(contentType string, body io.Reader) (Batch, error) {
 		b.Vars = vars
 	}
 
+	b.EmailID = strings.TrimSpace(last(fields, "v:email-id"))
+
 	return b, nil
 }
 
@@ -188,7 +191,7 @@ func scalar(v any) (string, bool) {
 }
 
 func expand(text string, vars map[string]string) string {
-	if text == "" {
+	if text == "" || len(vars) == 0 {
 		return text
 	}
 	return placeholder.ReplaceAllStringFunc(text, func(m string) string {

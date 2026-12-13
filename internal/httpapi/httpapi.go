@@ -19,6 +19,7 @@ type Options struct {
 	APIKey string
 	Health any
 	Submit SubmitFunc
+	Events http.HandlerFunc
 }
 
 func New(opts Options) http.Handler {
@@ -26,6 +27,10 @@ func New(opts Options) http.Handler {
 	mux.HandleFunc("POST /v3/{domain}/messages", func(w http.ResponseWriter, r *http.Request) {
 		messages(w, r, opts.Submit)
 	})
+	events := opts.Events
+	if events == nil {
+		events = emptyEvents
+	}
 	mux.HandleFunc("GET /v3/{domain}/events", events)
 	mux.HandleFunc("GET /v3/{domain}/events/{rest...}", events)
 	mux.HandleFunc("/", notFound)
@@ -59,13 +64,10 @@ func messages(w http.ResponseWriter, r *http.Request, submit SubmitFunc) {
 	writeJSON(w, status, body)
 }
 
-func events(w http.ResponseWriter, r *http.Request) {
-	base := fmt.Sprintf("http://%s/v3/%s/events/start", r.Host, r.PathValue("domain"))
+func emptyEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items": []any{},
-		"paging": map[string]string{
-			"first": base, "last": base, "previous": base, "next": base,
-		},
+		"items":  []any{},
+		"paging": map[string]string{},
 	})
 }
 

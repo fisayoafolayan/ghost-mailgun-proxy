@@ -187,20 +187,40 @@ func (r *Relay) deliverAll(id string, b payload.Batch, handled map[string]bool) 
 	var delivered atomic.Int64
 	var incomplete atomic.Bool
 
+	blocked, err := r.opts.Spool.Suppressed(b.Recipients)
+	if err != nil {
+		slog.Error("could not read suppressions", "id", id, "err", err)
+		return 0, false
+	}
+
 	var workers sync.WaitGroup
 	for range max(1, min(r.opts.Concurrency, len(b.Recipients))) {
 		workers.Go(func() {
 			for j := range jobs {
-				switch r.deliver(j.ref, b.Message(j.addr)) {
+				if blocked[spool.NormalizeAddress(j.addr)] {
+					slog.Info("skipped suppressed recipient", "ref", j.ref)
+					if err := r.opts.Spool.MarkHandled(id, j.addr); err != nil {
+						slog.Error("could not record outcome", "ref", j.ref, "err", err)
+						incomplete.Store(true)
+					}
+					continue
+				}
+				m := b.Message(j.addr)
+				switch r.deliver(j.ref, m) {
 				case sent:
 					delivered.Add(1)
+					if err := r.opts.Spool.MarkDelivered(id, j.addr, m.MessageID, b.EmailID); err != nil {
+						slog.Error("could not record outcome", "ref", j.ref, "err", err)
+						incomplete.Store(true)
+					}
 				case interrupted:
 					incomplete.Store(true)
 					continue
-				}
-				if err := r.opts.Spool.MarkHandled(id, j.addr); err != nil {
-					slog.Error("could not record outcome", "ref", j.ref, "err", err)
-					incomplete.Store(true)
+				default:
+					if err := r.opts.Spool.MarkHandled(id, j.addr); err != nil {
+						slog.Error("could not record outcome", "ref", j.ref, "err", err)
+						incomplete.Store(true)
+					}
 				}
 			}
 		})

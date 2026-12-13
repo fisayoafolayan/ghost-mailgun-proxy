@@ -1,8 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Optional SES bounce and complaint ingestion from an SQS queue (`SES_EVENTS_QUEUE_URL`). The relay polls the queue, stores events, and permanent bounces and complaints suppress later sends to that address.
+- Sends skip suppressed recipients.
+- The events endpoint serves stored deliveries, bounces and complaints in Mailgun's format, so Ghost's email statistics work.
+- The relay reads Ghost's `v:email-id` and its per-recipient `Message-Id` header, and records the pair with each accepted send to match events to Ghost emails.
+
 ## 0.1.1
 
-- The `To` header is written as `user@example.com` instead of `<user@example.com>`, matching what Mailgun and the earlier Node version sent.
+- The `To` header is written as `user@example.com` instead of `<user@example.com>`, matching what Mailgun sends.
 
 ## 0.1.0
 

@@ -19,7 +19,7 @@ flowchart LR
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/v3/{domain}/messages` | Ghost's newsletter request: multipart form data, basic auth with `api:<key>`. The domain appears only in logs and message IDs. |
-| `GET` | `/v3/{domain}/events` | Returns an empty page so Ghost's polling stops. The relay reports no delivery, open, or bounce events. |
+| `GET` | `/v3/{domain}/events` | Returns stored SES events in Mailgun's format, paged, so Ghost's email stats work. Empty until `SES_EVENTS_QUEUE_URL` is set. |
 | `GET` | `/health` | Returns `200` and basic status. Needs no credentials, so Docker health checks work with `API_KEY` set. |
 
 ## Configuration
@@ -50,8 +50,9 @@ The relay needs at least `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `MAIL
 | `AWS_SESSION_TOKEN` | _(empty)_ | For temporary credentials. |
 | `AWS_DEFAULT_REGION` | `us-east-1` | Region of the SES endpoint. Falls back to `AWS_REGION`. |
 | `SES_ENDPOINT` | `https://email.{region}.amazonaws.com` | Override for tests or VPC endpoints. |
-| `SES_CONFIGURATION_SET` | _(empty)_ | Attached to each send so SES metrics carry the tag. The relay doesn't read SES events. |
+| `SES_CONFIGURATION_SET` | _(empty)_ | Attached to each send. Its event destination feeds the queue below; see [Bounce and complaint events](#bounce-and-complaint-events). |
 | `MAIL_FROM` | _(empty)_ | `From` address used when the request has none. |
+| `SES_EVENTS_QUEUE_URL` | _(empty)_ | HTTPS URL of the SQS queue that carries SES bounce and complaint events. See [Bounce and complaint events](#bounce-and-complaint-events). |
 | `CONCURRENCY` | `8` | Sends in flight per batch. Must be at least 1. |
 | `SEND_RATE` | `0` | Maximum sends per second: a finite number, 0 or more. `0` disables pacing. The SES sandbox allows 1 per second; production accounts are typically around 14. |
 | `BATCH_WORKERS` | `2` | Batches sent at the same time. Must be at least 1. |
@@ -197,13 +198,49 @@ sequenceDiagram
   end
 ```
 
+## Bounce and complaint events
+
+With `SES_EVENTS_QUEUE_URL` set, the relay reads SES bounce and complaint events
+from an SQS queue. Permanent bounces and complaints suppress the address, so later
+sends skip it. Transient bounces and deliveries are recorded only.
+
+The relay only makes outbound calls to AWS, so nothing needs to be reachable from
+the internet.
+
+1. Point `SES_CONFIGURATION_SET` at a configuration set whose bounce and complaint
+   events publish to an SNS topic.
+2. Create an SQS queue, with a dead-letter queue attached so messages that keep
+   failing are kept for inspection.
+3. Allow the topic to send to the queue, and subscribe the queue to the topic.
+   Raw message delivery is optional; both forms are accepted.
+4. Give the relay's credentials `sqs:ReceiveMessage` and `sqs:DeleteMessage` on the
+   queue.
+5. Set `SES_EVENTS_QUEUE_URL` to the queue's HTTPS URL.
+
+A message is deleted only after its events are stored, so a crash or a store
+failure leaves it in the queue for redelivery. Redelivered events are stored once.
+
+Recorded events live in the queue database: `events` keeps the kind, SES message
+ID and recipient address, and `suppressions` keeps the blocked addresses. Both hold
+personal data, so the same rules as the queue apply.
+
+The events endpoint serves these rows to Ghost as `delivered`, `failed` (with a
+`permanent` or `temporary` severity) and `complained` events, so Ghost's email
+statistics show deliveries and bounces. Opens are not tracked because SES does not
+track them. Enable **Deliveries** on the configuration set's event destination, or
+delivery rows never arrive. Only events whose message ID matches a newsletter the
+relay sent are served; transactional and other mail stay out of Ghost's stats.
+
 ## Project layout
 
 - `cmd/ses` and `cmd/stub`: entrypoints.
 - `internal/httpapi`: routing, auth, body limit, health.
+- `internal/eventapi`: serves stored events in Mailgun's format.
 - `internal/payload`: parses Ghost's multipart request and expands placeholders.
 - `internal/ses`: SES client, relay, and MIME building ([go-mail](https://github.com/wneessen/go-mail)).
 - `internal/spool`: the SQLite queue.
+- `internal/sesevents`: SES event parsing and the SQS poller.
+- `internal/sqs`: a minimal signed SQS client.
 - `internal/sigv4`: SigV4 signer, tested against AWS's published example.
 - `internal/stub` and `internal/mailpit`: local path.
 
@@ -220,6 +257,7 @@ The tests run against a fake Mailpit and a fake SES endpoint, and include a SIGK
 
 - **Use TLS outside the Docker network.** Ghost sends the API key as HTTP basic auth.
 - **Don't publish the port.** The container listens on every interface on `PORT`. Keep it on the compose network.
+- **Event access is by IAM.** The relay needs only `sqs:ReceiveMessage` and `sqs:DeleteMessage` on the events queue, and exposes no inbound endpoint for events.
 - **Logs don't identify recipients.** Logs never include addresses, subjects, or upstream response text. A failed send is identified by batch ID and recipient number, which map to the batch in `queue.db` while it's pending.
 - **Protect the queue.** `QUEUE_DIR` holds message bodies, attachments, and recipient addresses until they're sent. Batches are deleted once every recipient is handled.
 - **Enable the SES suppression list.** See [Preparing Amazon SES](#preparing-amazon-ses).

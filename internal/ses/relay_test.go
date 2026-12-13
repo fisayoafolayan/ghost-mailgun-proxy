@@ -442,3 +442,50 @@ func TestResumeSkipsRecipientsAlreadyHandled(t *testing.T) {
 		t.Errorf("requests = %+v, want only todo@example.com", got)
 	}
 }
+
+func TestSentMessageIDIsMappedForAnalytics(t *testing.T) {
+	f := newFakeSES(t)
+	dir := t.TempDir()
+	r := newRelayIn(t, f, dir, Options{
+		MailFrom:     "news@example.com",
+		Concurrency:  2,
+		SendRate:     1000,
+		BatchWorkers: 1,
+	})
+
+	b := payload.Batch{
+		From:       "news@example.com",
+		Recipients: []string{"reader@example.com"},
+		Subject:    "Hi",
+		Text:       "Hello",
+		EmailID:    "email-1",
+		Headers:    map[string]string{"Message-Id": "<%recipient.message_id%>"},
+		Vars: map[string]map[string]string{
+			"reader@example.com": {"message_id": "email-1.abcdef@example.com"},
+		},
+	}
+	if status, _ := r.Submit(t.Context(), "example.com", b); status != http.StatusOK {
+		t.Fatalf("submit status = %d", status)
+	}
+	drained(t, r)
+
+	mime := f.recorded()[0].RawMessage
+	if !strings.Contains(mime, "Message-ID: <email-1.abcdef@example.com>") {
+		t.Fatalf("message id was not expanded per recipient")
+	}
+
+	sp, err := spool.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.RecordEvent("Delivery", "ses-1", "email-1.abcdef@example.com", "", "reader@example.com", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := sp.Events(spool.EventQuery{Ascending: true, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].EmailID != "email-1" {
+		t.Errorf("events = %+v, want the event matched to email-1", rows)
+	}
+}

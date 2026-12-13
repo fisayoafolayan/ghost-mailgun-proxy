@@ -23,6 +23,7 @@ type settings struct {
 	BatchWorkers     int
 	SendRate         float64
 	ShutdownGrace    time.Duration
+	EventsQueueURL   string
 }
 
 func loadSettings() (settings, error) {
@@ -58,6 +59,11 @@ func loadSettings() (settings, error) {
 		return settings{}, err
 	}
 	s.ShutdownGrace = time.Duration(graceMS) * time.Millisecond
+
+	s.EventsQueueURL = config.String("SES_EVENTS_QUEUE_URL", "")
+	if s.EventsQueueURL != "" && !strings.HasPrefix(s.EventsQueueURL, "https://") {
+		return settings{}, errors.New("SES_EVENTS_QUEUE_URL must be an https URL")
+	}
 
 	if err := s.validate(); err != nil {
 		return settings{}, err
