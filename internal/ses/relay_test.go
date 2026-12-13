@@ -134,6 +134,32 @@ func newRelayIn(t *testing.T, srv *fakeSES, dir string, opts Options) *Relay {
 	return r
 }
 
+func TestBuildGeneratesMessageIDOnTheFromDomain(t *testing.T) {
+	raw, err := build(payload.Message{
+		From:    "Digest <hello@example.com>",
+		To:      "reader@example.com",
+		Subject: "Subject",
+		Text:    "Hello",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var value string
+	for line := range strings.SplitSeq(string(raw), "\r\n") {
+		if v, ok := strings.CutPrefix(line, "Message-ID: "); ok {
+			value = v
+		}
+	}
+	if value == "" {
+		t.Fatal("no Message-ID header")
+	}
+	local, domain, ok := strings.Cut(strings.Trim(value, "<>"), "@")
+	if !ok || domain != "example.com" || len(local) != 32 {
+		t.Errorf("Message-ID = %q", value)
+	}
+}
+
 func newRelay(t *testing.T, srv *fakeSES, mailFrom string, concurrency int, rate float64) *Relay {
 	t.Helper()
 	return newRelayIn(t, srv, t.TempDir(), Options{
@@ -196,6 +222,11 @@ func TestBuildMessageIsMultipartWithHeaders(t *testing.T) {
 	}
 	if n := strings.Count(mime, "\r\nTo:"); n != 1 {
 		t.Errorf("To header appears %d times, want 1", n)
+	}
+	for _, header := range []string{"User-Agent:", "X-Mailer:"} {
+		if strings.Contains(mime, header) {
+			t.Errorf("message carries %q", header)
+		}
 	}
 }
 
@@ -443,7 +474,7 @@ func TestResumeSkipsRecipientsAlreadyHandled(t *testing.T) {
 	}
 }
 
-func TestSentMessageIDIsMappedForAnalytics(t *testing.T) {
+func TestSesMessageIDIsMappedForAnalytics(t *testing.T) {
 	f := newFakeSES(t)
 	dir := t.TempDir()
 	r := newRelayIn(t, f, dir, Options{
@@ -459,26 +490,17 @@ func TestSentMessageIDIsMappedForAnalytics(t *testing.T) {
 		Subject:    "Hi",
 		Text:       "Hello",
 		EmailID:    "email-1",
-		Headers:    map[string]string{"Message-Id": "<%recipient.message_id%>"},
-		Vars: map[string]map[string]string{
-			"reader@example.com": {"message_id": "email-1.abcdef@example.com"},
-		},
 	}
 	if status, _ := r.Submit(t.Context(), "example.com", b); status != http.StatusOK {
 		t.Fatalf("submit status = %d", status)
 	}
 	drained(t, r)
 
-	mime := f.recorded()[0].RawMessage
-	if !strings.Contains(mime, "Message-ID: <email-1.abcdef@example.com>") {
-		t.Fatalf("message id was not expanded per recipient")
-	}
-
 	sp, err := spool.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sp.RecordEvent("Delivery", "ses-1", "email-1.abcdef@example.com", "", "reader@example.com", time.Now()); err != nil {
+	if err := sp.RecordEvent("Delivery", "ses-1", "ses-1", "", "reader@example.com", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := sp.Events(spool.EventQuery{Ascending: true, Limit: 10})

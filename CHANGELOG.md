@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4
+
+- Events are matched to Ghost emails by the SES message ID returned when a message is sent. Ghost 6.71 does not set a per-recipient `Message-Id`, so events were stored but never served and Ghost's delivery and open statistics stayed at zero.
+- Messages no longer carry go-mail's default `User-Agent` and `X-Mailer` headers.
+- When Ghost does not provide a `Message-ID`, the relay generates one on the sender's domain instead of go-mail's container-hostname default.
+
 ## 0.1.3
 
 - The relay ingests SES `Open` events and serves them as `opened`, so Ghost's open statistics work when open tracking is enabled on the configuration set.
@@ -9,7 +15,7 @@
 - Optional SES bounce and complaint ingestion from an SQS queue (`SES_EVENTS_QUEUE_URL`). The relay polls the queue, stores events, and permanent bounces and complaints suppress later sends to that address.
 - Sends skip suppressed recipients.
 - The events endpoint serves stored deliveries, bounces and complaints in Mailgun's format, so Ghost's email statistics work.
-- The relay reads Ghost's `v:email-id` and its per-recipient `Message-Id` header, and records the pair with each accepted send to match events to Ghost emails.
+- The relay records each accepted send with Ghost's email id so SES events can be matched to Ghost emails.
 
 ## 0.1.1
 

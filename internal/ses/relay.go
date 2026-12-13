@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	netmail "net/mail"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -206,10 +208,11 @@ func (r *Relay) deliverAll(id string, b payload.Batch, handled map[string]bool) 
 					continue
 				}
 				m := b.Message(j.addr)
-				switch r.deliver(j.ref, m) {
+				out, sesID := r.deliver(j.ref, m)
+				switch out {
 				case sent:
 					delivered.Add(1)
-					if err := r.opts.Spool.MarkDelivered(id, j.addr, m.MessageID, b.EmailID); err != nil {
+					if err := r.opts.Spool.MarkDelivered(id, j.addr, sesID, b.EmailID); err != nil {
 						slog.Error("could not record outcome", "ref", j.ref, "err", err)
 						incomplete.Store(true)
 					}
@@ -240,33 +243,33 @@ func (r *Relay) deliverAll(id string, b payload.Batch, handled map[string]bool) 
 	return int(delivered.Load()), !incomplete.Load()
 }
 
-func (r *Relay) deliver(ref string, m payload.Message) outcome {
+func (r *Relay) deliver(ref string, m payload.Message) (outcome, string) {
 	raw, err := build(m)
 	if err != nil {
 		slog.Error("build failed", "ref", ref)
-		return failed
+		return failed, ""
 	}
 
 	for attempt := 1; ; attempt++ {
 		if err := r.pace.wait(r.ctx); err != nil {
-			return interrupted
+			return interrupted, ""
 		}
-		_, err := r.client.SendRaw(r.ctx, m.From, m.To, raw)
+		id, err := r.client.SendRaw(r.ctx, m.From, m.To, raw)
 		if err == nil {
-			return sent
+			return sent, id
 		}
 		if r.ctx.Err() != nil {
-			return interrupted
+			return interrupted, ""
 		}
 		if attempt >= maxAttempts || !retryable(err) {
 			slog.Warn("send failed", "ref", ref, "attempts", attempt, "failure", failureKind(err))
-			return failed
+			return failed, ""
 		}
 
 		select {
 		case <-time.After(time.Duration(500<<(attempt-1)) * time.Millisecond):
 		case <-r.ctx.Done():
-			return interrupted
+			return interrupted, ""
 		}
 	}
 }
@@ -339,7 +342,7 @@ func (q *fifo) signal() {
 }
 
 func build(m payload.Message) ([]byte, error) {
-	msg := mail.NewMsg()
+	msg := mail.NewMsg(mail.WithNoDefaultUserAgent())
 	if err := msg.From(m.From); err != nil {
 		return nil, fmt.Errorf("from: %w", err)
 	}
@@ -364,9 +367,10 @@ func build(m payload.Message) ([]byte, error) {
 			return nil, fmt.Errorf("reply-to: %w", err)
 		}
 	}
-	if m.MessageID != "" {
-		msg.SetMessageIDWithValue(m.MessageID)
+	if m.MessageID == "" {
+		m.MessageID = messageID(m.From)
 	}
+	msg.SetMessageIDWithValue(m.MessageID)
 	for name, value := range m.Headers {
 		msg.SetGenHeader(mail.Header(name), value)
 	}
@@ -422,6 +426,18 @@ func (p *pacer) wait(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func messageID(from string) string {
+	domain := "localhost"
+	if addr, err := netmail.ParseAddress(from); err == nil {
+		if at := strings.LastIndexByte(addr.Address, '@'); at >= 0 && at < len(addr.Address)-1 {
+			domain = addr.Address[at+1:]
+		}
+	}
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:]) + "@" + domain
 }
 
 func newID() string {
