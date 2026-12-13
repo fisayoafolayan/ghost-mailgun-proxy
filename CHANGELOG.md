@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 - Optional SES bounce and complaint ingestion from an SQS queue (`SES_EVENTS_QUEUE_URL`). The relay polls the queue, stores events, and permanent bounces and complaints suppress later sends to that address.
 - Sends skip suppressed recipients.
